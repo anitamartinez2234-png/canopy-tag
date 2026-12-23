@@ -64,7 +64,7 @@ h1{font:400 50px/1 "Lilita One",Nunito,sans-serif;margin:0 0 8px;color:var(--sun
   </style>
   <h2>Your avatar</h2>
   <input type="file" id="file" multiple accept=".glb,.gltf,.vrm,.fbx,.obj,.stl,.zip,.mtl,.bin,.png,.jpg,.jpeg,.webp">
-  <label for="file" id="drop"><b>Upload a 3D model</b><span>GLB, GLTF, VRM, FBX, OBJ, STL or a ZIP. Humanoid rigs move with your head, arms and legs. The file stays in this browser.</span></label>
+  <label for="file" id="drop"><b>Upload a 3D model</b><span>GLB, GLTF, VRM, FBX, OBJ, STL or a ZIP. Characters move their own arms with your controllers, even without a rig. The file stays in this browser.</span></label>
   <p id="info" role="status"></p>
   <div class="pick" id="who">
     <button class="btn" data-v="scamp">Scamp</button>
@@ -540,12 +540,148 @@ function findRig(model, vrm) {
   R.legs = [0, 1].every(i => R.leg[i] && R.shin[i] && R.foot[i]);
   return R.head && R.arms ? R : null;
 }
+/** Build a skeleton for a model that has none (or one this game can't read), so the model's own arms and legs follow you.
+    It reads the shape: arms are whatever sticks out sideways from the body above the hips, legs are what splits below them.
+    Works on characters standing in a T or A pose. Returns null for anything that doesn't look like one. */
+function autoRig(model) {
+  model.updateMatrixWorld(true);
+  const toModel = new THREE.Matrix4().copy(model.matrixWorld).invert(), meshes = [], v = V();
+  model.traverse(o => { if (o.isMesh && !o.isInstancedMesh && o.geometry?.attributes.position) meshes.push(o); });
+  if (!meshes.length) return null;
+  // 1. every vertex in the model's own space, with any existing skinning baked in
+  const parts = [];
+  for (const m of meshes) {
+    const g = m.geometry.clone(), n = g.attributes.position.count;
+    if (m.isSkinnedMesh) {
+      const out = new Float32Array(n * 3); for (let i = 0; i < n; i++) m.getVertexPosition(i, v).toArray(out, i * 3);
+      g.setAttribute('position', new THREE.BufferAttribute(out, 3)); g.deleteAttribute('skinIndex'); g.deleteAttribute('skinWeight'); g.morphAttributes = {};
+      if (g.attributes.normal) { g.deleteAttribute('normal'); g.computeVertexNormals(); }
+    }
+    const rel = new THREE.Matrix4().multiplyMatrices(toModel, m.matrixWorld), wp = new Float32Array(n * 3), pos = g.attributes.position;
+    for (let i = 0; i < n; i++) v.fromBufferAttribute(pos, i).applyMatrix4(rel).toArray(wp, i * 3);
+    parts.push({ m, g, wp, n });
+  }
+  // sample points spread evenly over the surface, so low-poly models read as solid shapes
+  let area = 0, y0 = Infinity, y1 = -Infinity, sd = 7; const tris = [], P = [], ta = V(), tb = V(), tc = V(), r01 = () => (sd = sd * 16807 % 2147483647) / 2147483647;
+  for (const p of parts) { const ix = p.g.index, nt = ix ? ix.count / 3 : p.n / 3; for (let t = 0; t < nt; t++) { const a = ix ? ix.getX(t * 3) : t * 3, b = ix ? ix.getX(t * 3 + 1) : t * 3 + 1, c = ix ? ix.getX(t * 3 + 2) : t * 3 + 2; ta.fromArray(p.wp, a * 3); tb.fromArray(p.wp, b * 3).sub(ta); tc.fromArray(p.wp, c * 3).sub(ta); const A = tb.cross(tc).length() / 2; if (A > 0) { tris.push(p.wp, a, b, c, A); area += A; } } }
+  if (!(area > 0)) return null;
+  for (let t = 0; t < tris.length; t += 5) { const wp = tris[t], a = tris[t + 1], b = tris[t + 2], c = tris[t + 3], f = tris[t + 4] / area * 60000; const k = Math.floor(f) + (r01() < f % 1 ? 1 : 0);
+    for (let j = 0; j < k; j++) { let x = r01(), y = r01(); if (x + y > 1) { x = 1 - x; y = 1 - y; } for (let d = 0; d < 3; d++) P.push(wp[a * 3 + d] * (1 - x - y) + wp[b * 3 + d] * x + wp[c * 3 + d] * y); const yy = P[P.length - 2]; y0 = Math.min(y0, yy); y1 = Math.max(y1, yy); } }
+  const H = y1 - y0; if (!(H > 0)) return null;
+  // 2. arms stick out along the wider of the two flat directions; glTF characters face +Z, so their left is +X
+  const ex = [Infinity, -Infinity], ez = [Infinity, -Infinity];
+  for (let i = 0; i < P.length; i += 3) if (P[i + 1] > y0 + .45 * H) { ex[0] = Math.min(ex[0], P[i]); ex[1] = Math.max(ex[1], P[i]); ez[0] = Math.min(ez[0], P[i + 2]); ez[1] = Math.max(ez[1], P[i + 2]); }
+  const L = ex[1] - ex[0] >= ez[1] - ez[0] ? V(1, 0, 0) : V(0, 0, -1), F = V().crossVectors(L, UP);
+  { // toes point forward: if the feet stick out the other way, the model faces the other way
+    let fw = 0, fn = 0, sw = 0, sn = 0; for (let i = 0; i < P.length; i += 3) { const yr = (P[i + 1] - y0) / H, w = P[i] * F.x + P[i + 2] * F.z; if (yr < .03) { fw += w; fn++; } else if (yr > .12 && yr < .3) { sw += w; sn++; } }
+    if (fn && sn && fw / fn - sw / sn < -.012 * H) { L.negate(); F.negate(); } }
+  const cnt = P.length / 3, U = new Float32Array(cnt), Y = new Float32Array(cnt), Wf = new Float32Array(cnt);
+  let u0 = Infinity, u1 = -Infinity;
+  for (let i = 0; i < cnt; i++) { v.fromArray(P, i * 3); U[i] = v.dot(L); Y[i] = (v.y - y0) / H; Wf[i] = v.dot(F); u0 = Math.min(u0, U[i]); u1 = Math.max(u1, U[i]); }
+  const uc = (u0 + u1) / 2, gap = .011 * H;
+  // 3. cut the model into horizontal slices and find the solid piece in the middle of each
+  const NS = 50, bins = [...Array(NS)].map(() => []), cb = [], half = new Float32Array(NS), segs = [];
+  const slice = yr => clamp(Math.floor(yr * NS), 0, NS - 1);
+  for (let i = 0; i < cnt; i++) bins[slice(Y[i])].push(i);
+  bins.forEach((b, k) => {
+    if (!b.length) { segs[k] = []; return; }
+    b.sort((a, c) => U[a] - U[c]);
+    const sg = [[U[b[0]], U[b[0]]]];
+    for (let j = 1; j < b.length; j++) { if (U[b[j]] - U[b[j - 1]] > gap) sg.push([U[b[j]], U[b[j]]]); else sg[sg.length - 1][1] = U[b[j]]; }
+    let best = sg[0], bd = Infinity; for (const s of sg) { const d = uc < s[0] ? s[0] - uc : uc > s[1] ? uc - s[1] : 0; if (d < bd) { bd = d; best = s; } }
+    cb[k] = best; segs[k] = sg; half[k] = Math.max(uc - best[0], best[1] - uc);
+  });
+  const torso = []; for (let k = 0; k < NS; k++) { const yr = (k + .5) / NS; if (yr > .38 && yr < .75 && half[k] > 0) torso.push(half[k]); }
+  if (!torso.length) return null;
+  const med = [...torso].sort((a, b) => a - b)[torso.length >> 1], T = Math.max(...torso.filter(h => h <= med * 1.5));
+  // legs: the lower body splits in two near the middle; the crotch is where it stops splitting
+  const split = k => { let l = 0, r = 0; for (const s of segs[k] || []) { const m = (s[0] + s[1]) / 2; if (Math.abs(m - uc) < T * 1.05) { if (m < uc) l++; else r++; } } return l && r; };
+  let crotch = null, lo = 0, hi = 0; for (let k = slice(.08); k < slice(.3); k++) { hi++; if (split(k)) lo++; }
+  if (lo >= hi * .6) for (let k = slice(.3); k < slice(.65); k++) if (!split(k) && !split(k + 1)) { crotch = k / NS; break; }
+  if (crotch === null || crotch < .25 || crotch > .62) crotch = .47;   // legs together, or a long coat: assume human proportions
+  const armMin = crotch !== null ? crotch + .02 : .36;
+  const central = (u, k) => { const c = cb[k]; return !c || (u >= c[0] - gap * .5 && u <= c[1] + gap * .5); };
+  const candidate = (u, yr) => { const d = Math.abs(u - uc), k = slice(yr); return yr < .95 && ((yr > armMin && (!central(u, k) || d > T * 1.1)) || (yr > .28 && d > T * 1.25)); };
+  // 4. each arm is the connected lump that reaches furthest out on its side
+  const cell = .03 * H, key = (u, yr, w) => Math.floor(u / cell) + ',' + Math.floor(yr * H / cell) + ',' + Math.floor(w / cell);
+  const arms = [], near = (vox, u, yr, w) => { const a = Math.floor(u / cell), b = Math.floor(yr * H / cell), c = Math.floor(w / cell); for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++) for (let z = -1; z <= 1; z++) if (vox.has((a + x) + ',' + (b + y) + ',' + (c + z))) return true; return false; };
+  for (const s of [0, 1]) {   // 0 = the character's left
+    const cand = [], vox = new Map(); let far = -1, fd = 0;
+    for (let i = 0; i < cnt; i++) { const d = (U[i] - uc) * (s ? -1 : 1); if (d > 0 && candidate(U[i], Y[i])) { cand.push(i); const kk = key(U[i], Y[i], Wf[i]); if (!vox.has(kk)) vox.set(kk, []); vox.get(kk).push(i); if (d > fd) { fd = d; far = i; } } }
+    if (far < 0) return null;
+    const seen = new Set([key(U[far], Y[far], Wf[far])]), todo = [...seen];
+    while (todo.length) { const [a, b, c] = todo.pop().split(',').map(Number);
+      for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++) for (let z = -1; z <= 1; z++) { const n = (a + x) + ',' + (b + y) + ',' + (c + z); if (vox.has(n) && !seen.has(n)) { seen.add(n); todo.push(n); } } }
+    const pts = cand.filter(i => seen.has(key(U[i], Y[i], Wf[i])));
+    if (pts.length < cnt * .004) return null;
+    const byD = [...pts].sort((a, b) => Math.abs(U[a] - uc) - Math.abs(U[b] - uc)), root = V();
+    const nr = Math.max(1, Math.floor(byD.length * .15)); for (let j = 0; j < nr; j++) root.add(V(U[byD[j]], Y[byD[j]] * H + y0, Wf[byD[j]])); root.divideScalar(nr);
+    let tip = null, td = 0; for (const i of pts) { const p = V(U[i], Y[i] * H + y0, Wf[i]), d = p.distanceTo(root); if (d > td) { td = d; tip = p; } }
+    if (td < .15 * H) return null;
+    const dir = tip.clone().sub(root).divideScalar(td), out = Math.abs(dir.x);
+    const S = root.clone().addScaledVector(dir, -clamp((Math.abs(root.x - uc) - .75 * T) / Math.max(out, .2), 0, .12 * H));
+    arms.push({ S, tip, len: tip.distanceTo(S), vox: seen, E: S.clone().lerp(tip, .43), W: S.clone().lerp(tip, .76) });
+  }
+  const neck = Math.min(y1 - .1 * H, Math.max(arms[0].S.y, arms[1].S.y) + .03 * H);
+  const med1 = a => a.length ? [...a].sort((x, y) => x - y)[a.length >> 1] : 0;
+  const wHead = med1([...Array(cnt).keys()].filter(i => Y[i] * H + y0 > neck).map(i => Wf[i]));
+  const wBody = med1([...Array(cnt).keys()].filter(i => Y[i] > .4 && Y[i] < .7).map(i => Wf[i]));
+  const hips = crotch !== null ? y0 + (crotch + .03) * H : y0 + .5 * H;
+  // legs: hip, knee and ankle sit in the middle of each leg at human proportions
+  const legs = [];
+  if (crotch !== null) for (const s of [0, 1]) {
+    const mid = (a, b) => { const ids = [...Array(cnt).keys()].filter(i => Y[i] > a && Y[i] < b && (U[i] - uc) * (s ? -1 : 1) > 0 && Math.abs(U[i] - uc) < T * 1.25); return ids.length > 8 ? V(med1(ids.map(i => U[i])), 0, med1(ids.map(i => Wf[i]))) : V(uc + (s ? -1 : 1) * T * .45, 0, wBody); };
+    const kY = crotch * .57, aY = crotch * .09, h = mid(crotch - .12, crotch - .05), k = mid(kY - .03, kY + .03), a = mid(aY + .02, aY + .07);
+    legs.push({ H: V(h.x, hips - .02 * H, h.z), K: V(k.x, y0 + kY * H, k.z), A: V(a.x, y0 + aY * H, a.z), kY, aY });
+  }
+  // 5. bones, laid out in the model's space (u along the arms, w forward)
+  const world = p => V().addScaledVector(L, p.x).addScaledVector(UP, p.y).addScaledVector(F, p.z);
+  const spec = [['Hips', -1, V(uc, hips, wBody)], ['Spine', 0, V(uc, (hips + neck) / 2, wBody)], ['Head', 1, V(uc, neck, wHead)], ['HeadTop_End', 2, V(uc, y1, wHead)]];
+  arms.forEach((a, s) => { const n = s ? 'Right' : 'Left', b = spec.length; spec.push([n + 'Arm', 1, a.S], [n + 'ForeArm', b, a.E], [n + 'Hand', b + 1, a.W], [n + 'HandEnd', b + 2, a.tip]); });
+  legs.forEach((l, s) => { const n = s ? 'Right' : 'Left', b = spec.length, toe = l.A.clone(); toe.y = y0; toe.z += .06 * H; spec.push([n + 'UpLeg', 0, l.H], [n + 'Leg', b, l.K], [n + 'Foot', b + 1, l.A], [n + 'Toe_End', b + 2, toe]); });
+  const bones = spec.map(([name]) => Object.assign(new THREE.Bone(), { name: 'auto_' + name }));
+  spec.forEach(([, p, at], i) => { const w = world(at); if (p < 0) { bones[i].position.copy(w); model.add(bones[i]); } else { bones[i].position.copy(w.sub(world(spec[p][2]))); bones[p].add(bones[i]); } });
+  model.updateMatrixWorld(true);
+  const skeleton = new THREE.Skeleton(bones);
+  // 6. weights: each vertex follows the bone of the part it belongs to, blended across the joints
+  const bi = n => spec.findIndex(s => s[0] === n);
+  for (const { m, g, wp, n } of parts) {
+    const si = new Uint16Array(n * 4), sw = new Float32Array(n * 4), p = V();
+    for (let i = 0; i < n; i++) {
+      p.fromArray(wp, i * 3); const u = p.dot(L), y = p.y, yr = (y - y0) / H, w = p.dot(F), ws = [];
+      const add = (b, x) => { if (x > 1e-3) ws.push([b, x]); };
+      const side = u > uc ? 0 : 1, a = arms[side];
+      if (candidate(u, yr) && near(a.vox, u, yr, w)) {
+        const n2 = side ? 'Right' : 'Left', t = V(u, y, w).sub(a.S).dot(a.tip.clone().sub(a.S)) / (a.len * a.len);
+        const fa = smooth(t, .38, .48), hd = smooth(t, .71, .79), body = (1 - smooth(t, 0, .1)) * .5;
+        add(bi('Spine'), body); add(bi(n2 + 'Arm'), (1 - fa) * (1 - body)); add(bi(n2 + 'ForeArm'), (fa - hd) * (1 - body)); add(bi(n2 + 'Hand'), hd * (1 - body));
+      } else if (legs.length && yr < crotch + .03) {
+        const l = legs[side], n2 = side ? 'Right' : 'Left', leg = 1 - smooth(yr, crotch - .04, crotch + .03), shin = 1 - smooth(yr, l.kY - .025, l.kY + .025), foot = 1 - smooth(yr, l.aY, l.aY + .03);
+        add(bi('Spine'), 1 - leg); add(bi(n2 + 'UpLeg'), leg * (1 - shin)); add(bi(n2 + 'Leg'), leg * (shin - foot)); add(bi(n2 + 'Foot'), leg * foot);
+      } else { const h = smooth(y, neck - .015 * H, neck + .02 * H); add(bi('Head'), h); add(bi('Spine'), 1 - h); }
+      ws.sort((x, z) => z[1] - x[1]); ws.length = Math.min(ws.length, 4); const sum = ws.reduce((s, x) => s + x[1], 0) || 1;
+      if (!ws.length) ws.push([bi('Spine'), 1]);
+      ws.forEach(([b, x], k) => { si[i * 4 + k] = b; sw[i * 4 + k] = x / sum; });
+    }
+    g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(si, 4)); g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(sw, 4));
+    const s = new THREE.SkinnedMesh(g, m.material);
+    for (const k of ['name', 'castShadow', 'receiveShadow', 'renderOrder', 'visible']) s[k] = m[k];
+    s.position.copy(m.position); s.quaternion.copy(m.quaternion); s.scale.copy(m.scale);
+    if (!m.isSkinnedMesh && m.morphTargetInfluences) { s.morphTargetInfluences = m.morphTargetInfluences.slice(); s.morphTargetDictionary = m.morphTargetDictionary; } else g.morphAttributes = {};
+    const parent = m.parent; parent.add(s); parent.remove(m); while (m.children.length) s.add(m.children[0]);
+    s.updateMatrixWorld(true); s.bind(skeleton);
+  }
+  const B = n => bones[bi(n)], two = f => [f('Left'), f('Right')];
+  return { auto: true, head: B('Head'), hips: B('Hips'), up: two(s => B(s + 'Arm')), low: two(s => B(s + 'ForeArm')), hand: two(s => B(s + 'Hand')), thumb: [], arms: true,
+    leg: legs.length ? two(s => B(s + 'UpLeg')) : [], shin: legs.length ? two(s => B(s + 'Leg')) : [], foot: legs.length ? two(s => B(s + 'Foot')) : [], legs: legs.length === 2 };
+}
+
 const setWorldQ = (o, q) => { o.parent.getWorldQuaternion(_qc); o.quaternion.copy(_qc.invert().multiply(q)); o.updateWorldMatrix(false, false); };
 const W = (o, out) => out.setFromMatrixPosition(o.matrixWorld);
 class Custom {
-  constructor({ model, vrm, clips, cons = [] }) {
+  constructor({ model, vrm, clips, cons = [], rig }) {
     this.group = new THREE.Group(); this.root = new THREE.Group(); this.inner = new THREE.Group(); this.group.add(this.root); this.root.add(this.inner); this.inner.add(model); this.model = model;
-    this.R = findRig(model, vrm); this.rest = []; this.meshes = []; this.tris = 0;
+    this.R = rig || findRig(model, vrm); this.rest = []; this.meshes = []; this.tris = 0;
     model.traverse(o => {
       this.rest.push([o, o.position.clone(), o.quaternion.clone(), o.scale.clone()]);
       if (o.isLight || o.isCamera) o.visible = false;
@@ -1083,9 +1219,13 @@ async function useFiles(files, fresh) {
   const total = files.reduce((n, f) => n + f.data.length, 0);
   say(`Opening ${files.length === 1 ? files[0].name : files.length + ' files'}…`);
   try {
-    const out = await readModel(files); if (fresh) Object.assign(cfg, { size: 1, off: 0, yaw: 0, tilt: 0, avatar: 'custom' });
+    const out = await readModel(files);
+    if (window.FORCE_AUTORIG || !findRig(out.model, out.vrm)) { try { out.rig = autoRig(out.model); } catch (x) { console.warn('auto-rig failed', x); } }
+    if (fresh) Object.assign(cfg, { size: 1, off: 0, yaw: 0, tilt: 0, avatar: 'custom' });
     const c = new Custom(out); me.custom?.dispose(); if (me.body === me.custom) me.body = null; me.custom = c; fitted = [cfg.size, cfg.off, cfg.yaw, cfg.tilt].join(); uHide.value = 0;
-    let msg = `${out.name}: ` + (c.R ? `rig found, so your head${c.R.legs ? ', arms and legs' : ' and arms'} will move with you.` : 'no humanoid rig found, so I gave it a pair of arms. If it faces the wrong way, use Turn and Tip.');
+    const parts = c.R?.legs ? 'head, arms and legs' : 'head and arms';
+    let msg = `${out.name}: ` + (c.R?.auto ? `it had no skeleton I could use, so I built one. Its own ${parts} now follow your headset and controllers.` : c.R ? `rig found, so its ${parts} follow your headset and controllers.` : 'I couldn\'t find arms on this shape, so I gave it a pair. Characters standing in a T or A pose, arms away from the body, get their own arms moving.');
+    if (c.R) msg += ' If it faces the wrong way, use Turn 90°.'; else msg += ' If it faces the wrong way, use Turn and Tip.';
     if (c.tris > 120000) msg += ` It has ${Math.round(c.tris / 1000)}k triangles, which may stutter on a standalone headset. Under 70k runs best.`;
     say(msg); changed();
     if (fresh) idb('readwrite', s => s.put(files, 'avatar')).catch(() => say(msg + ' It couldn\'t be saved, so upload it again next time.'));
