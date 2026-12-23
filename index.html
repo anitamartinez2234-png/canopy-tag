@@ -467,6 +467,9 @@ function scampParts(fur) {
   return { head, body, upper: seg(fur), fore: seg(fur), hand };
 }
 const furCache = new Map();
+/* Hand sizes are real sizes, wrist to fingertip, so Big looks the same on every model: the big gorilla mitts of Gorilla Tag-style games */
+const HAND_LEN = { 1.5: .34, 2.2: .46 }, handFactor = len => cfg.hands === 1 || !(len > 0) ? 1 : clamp((HAND_LEN[cfg.hands] || .34) / len, 1, 4);
+let scampHand = 0; const scampHandLen = () => { if (!scampHand) { const g = partsFor('#c9824a').hand; g.computeBoundingBox(); scampHand = g.boundingBox.max.z - g.boundingBox.min.z; } return scampHand; };
 const partsFor = fur => { if (!furCache.has(fur)) furCache.set(fur, scampParts(fur)); return furCache.get(fur); };
 
 /** Arms that reach from a shoulder to a hand. Used by Scamp and by uploads that have no rig. */
@@ -497,7 +500,7 @@ class Scamp {
     const mat = pose.it ? lambertIt : lambert, bq = bodyQuat(pose, Q());
     this.head.position.copy(pose.eye); this.head.quaternion.copy(pose.q); this.body.position.copy(pose.eye); this.body.quaternion.copy(bq); this.head.material = this.body.material = mat;
     this.head.position.addScaledVector(_va.set(0, 0, 1).applyQuaternion(pose.q), .06);
-    this.arms.pose(pose, bq, .15, -.19, this.big ? cfg.hands : 1);
+    this.arms.pose(pose, bq, .15, -.19, this.big ? handFactor(scampHandLen()) : 1);
   }
   dispose() { this.group.removeFromParent(); }
 }
@@ -836,10 +839,21 @@ class Custom {
       this.inner.scale.setScalar(this.s); this.inner.position.set(-mid.x * this.s, .13 - box.max.y * this.s + cfg.off, -mid.z * this.s + .06);
       this.width = null;
     }
-    this.group.updateMatrixWorld(true); this.markHead(); this.thicken();
+    this.group.updateMatrixWorld(true); this.markHead(); this.hf = handFactor(this.handLen()); this.thicken();
+  }
+  handLen() {                   // the model's own hand, wrist to fingertip, in metres, measured on the model as it stands
+    const R = this.R; if (!R) return 0; let best = 0; const own = new Set(); R.hand[0].traverse(o => own.add(o));
+    this.group.updateMatrixWorld(true); const H = W(R.hand[0], V()), dir = H.clone().sub(W(R.low[0], _vb)).normalize(), p = V();
+    for (const m of this.meshes) {
+      if (!m.isSkinnedMesh) continue;
+      const mine = m.skeleton.bones.map(b => own.has(b)), si = m.geometry.attributes.skinIndex, sw = m.geometry.attributes.skinWeight;
+      for (let i = 0; i < si.count; i++) { let w = 0; for (let j = 0; j < 4; j++) if (mine[si.getComponent(i, j)]) w += sw.getComponent(i, j); if (w < .5) continue;
+        m.getVertexPosition(i, p).applyMatrix4(m.matrixWorld); best = Math.max(best, p.sub(H).dot(dir)); }
+    }
+    return best;
   }
   thicken() {                   // big hands get arms to match: push arm vertices out from the bone's line, keeping its length
-    const k = cfg.hands, R = this.R; if (!R) return;
+    const k = this.hf, R = this.R; if (!R) return;
     for (const m of this.meshes) {
       if (!m.isSkinnedMesh) continue;
       const g = m.geometry; let pos = g.attributes.position, n = pos.count;
@@ -893,16 +907,16 @@ class Custom {
   }
   pose(pose, dt) {
     uIt.value = lerp(uIt.value, pose.it ? 1 : 0, damp(8, dt)); const { R } = this, bq = bodyQuat(pose, Q());
-    if (!R) { this.mixer?.update(dt); this.root.position.copy(pose.eye); this.root.quaternion.copy(bq); this.arms.pose(pose, bq, this.width, -.24, cfg.hands); return; }
+    if (!R) { this.mixer?.update(dt); this.root.position.copy(pose.eye); this.root.quaternion.copy(bq); this.arms.pose(pose, bq, this.width, -.24, handFactor(scampHandLen())); return; }
     this.reset();
     const head = V().copy(this.eyeOff).applyQuaternion(pose.q).negate().add(pose.eye);
     this.root.quaternion.copy(bq); this.root.position.copy(this.headPos).applyQuaternion(bq).negate().add(head); this.group.updateMatrixWorld(true);
     setWorldQ(R.head, Q().copy(pose.q).multiply(this.headQ));
     const yq = Q().setFromAxisAngle(UP, pose.yaw);
     for (let i = 0; i < 2; i++) {
-      const s = i ? 1 : -1, H = pose.hands[i], T = V(0, 0, this.palm[i] * cfg.hands).applyQuaternion(H.q).add(H.p);
+      const s = i ? 1 : -1, H = pose.hands[i], T = V(0, 0, this.palm[i] * this.hf).applyQuaternion(H.q).add(H.p);
       this.reach(R.up[i], R.low[i], R.hand[i], W(R.up[i], V()), T, V(s * .7, -.4, .7).applyQuaternion(yq));
-      setWorldQ(R.hand[i], Q().copy(H.q).multiply(this.hq[i])); R.hand[i].scale.multiplyScalar(cfg.hands);
+      setWorldQ(R.hand[i], Q().copy(H.q).multiply(this.hq[i])); R.hand[i].scale.multiplyScalar(this.hf);
       if (!R.legs) continue;
       const hip = W(R.leg[i], V()), len = hip.distanceTo(W(R.shin[i], _va)) + _va.distanceTo(W(R.foot[i], _vb));
       const air = len * .8 * march(hip, _vb.set(0, -len * .8, 0), .06), sp = Math.min(Math.hypot(pose.v.x, pose.v.z), 5);
