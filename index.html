@@ -152,7 +152,7 @@ const pickOne = a => a[Math.floor(Math.random() * a.length)];
 const damp = (rate, dt) => 1 - Math.exp(-rate * dt);
 
 /* ------------------------------------------------------------------ settings */
-const cfg = { avatar: 'scamp', fur: '#c9824a', size: 1, off: 0, yaw: 0, tilt: 0, mode: 'infection', bots: 4, speed: 'normal', arms: 1.1, turn: 'snap', best: 0 };
+const cfg = { avatar: 'scamp', fur: '#c9824a', size: 1, off: 0, yaw: 0, tilt: 0, mode: 'infection', bots: 4, speed: 'normal', arms: 1.1, turn: 'snap', hands: 1.5, best: 0 };
 try { Object.assign(cfg, JSON.parse(localStorage.getItem('canopy-tag') || '{}')); } catch {}
 const save = () => { try { localStorage.setItem('canopy-tag', JSON.stringify(cfg)); } catch {} };
 const FURS = ['#c9824a', '#8d6bc7', '#3fa7b5', '#f0a4b8', '#e9e0cf', '#6b5148', '#6fae52'];
@@ -475,14 +475,14 @@ class Arms {
     this.parts = []; const g = partsFor(fur);
     for (let i = 0; i < 2; i++) { const u = new THREE.Mesh(g.upper, lambert), f = new THREE.Mesh(g.fore, lambert), h = new THREE.Mesh(g.hand, lambert); for (const m of [u, f, h]) m.frustumCulled = false; parent.add(u, f, h); this.parts.push([u, f, h]); }
   }
-  pose(pose, bq, wide = .15, drop = -.19) {
+  pose(pose, bq, wide = .15, drop = -.19, big = 1) {
     const mat = pose.it ? lambertIt : lambert;
     for (let i = 0; i < 2; i++) {
       const s = i ? 1 : -1, [u, f, h] = this.parts[i], H = pose.hands[i];
-      const S = _va.set(s * wide, drop, .03).applyQuaternion(bq).add(pose.eye), T = _vb.set(0, 0, .045).applyQuaternion(H.q).add(H.p);
+      const S = _va.set(s * wide, drop, .03).applyQuaternion(bq).add(pose.eye), T = _vb.set(0, 0, .045 * big).applyQuaternion(H.q).add(H.p);
       const L = Math.max(.29, S.distanceTo(T) / 1.96), E = joint(S, T, L, L, _vd.set(s * .7, -.35, .75).applyQuaternion(_qb.setFromAxisAngle(UP, pose.yaw)), _vc);
       for (const [m, a, b] of [[u, S, E], [f, E, T]]) { const k = _ve.subVectors(b, a).length(); m.position.copy(a); m.quaternion.setFromUnitVectors(UP, _ve.divideScalar(k)); m.scale.set(1, k, 1); m.material = mat; }
-      h.position.copy(H.p); h.quaternion.copy(H.q); h.material = mat;
+      h.position.copy(H.p); h.quaternion.copy(H.q); h.scale.setScalar(big); h.material = mat;
     }
   }
 }
@@ -497,7 +497,7 @@ class Scamp {
     const mat = pose.it ? lambertIt : lambert, bq = bodyQuat(pose, Q());
     this.head.position.copy(pose.eye); this.head.quaternion.copy(pose.q); this.body.position.copy(pose.eye); this.body.quaternion.copy(bq); this.head.material = this.body.material = mat;
     this.head.position.addScaledVector(_va.set(0, 0, 1).applyQuaternion(pose.q), .06);
-    this.arms.pose(pose, bq);
+    this.arms.pose(pose, bq, .15, -.19, this.big ? cfg.hands : 1);
   }
   dispose() { this.group.removeFromParent(); }
 }
@@ -870,16 +870,16 @@ class Custom {
   }
   pose(pose, dt) {
     uIt.value = lerp(uIt.value, pose.it ? 1 : 0, damp(8, dt)); const { R } = this, bq = bodyQuat(pose, Q());
-    if (!R) { this.mixer?.update(dt); this.root.position.copy(pose.eye); this.root.quaternion.copy(bq); this.arms.pose(pose, bq, this.width, -.24); return; }
+    if (!R) { this.mixer?.update(dt); this.root.position.copy(pose.eye); this.root.quaternion.copy(bq); this.arms.pose(pose, bq, this.width, -.24, cfg.hands); return; }
     this.reset();
     const head = V().copy(this.eyeOff).applyQuaternion(pose.q).negate().add(pose.eye);
     this.root.quaternion.copy(bq); this.root.position.copy(this.headPos).applyQuaternion(bq).negate().add(head); this.group.updateMatrixWorld(true);
     setWorldQ(R.head, Q().copy(pose.q).multiply(this.headQ));
     const yq = Q().setFromAxisAngle(UP, pose.yaw);
     for (let i = 0; i < 2; i++) {
-      const s = i ? 1 : -1, H = pose.hands[i], T = V(0, 0, this.palm[i]).applyQuaternion(H.q).add(H.p);
+      const s = i ? 1 : -1, H = pose.hands[i], T = V(0, 0, this.palm[i] * cfg.hands).applyQuaternion(H.q).add(H.p);
       this.reach(R.up[i], R.low[i], R.hand[i], W(R.up[i], V()), T, V(s * .7, -.4, .7).applyQuaternion(yq));
-      setWorldQ(R.hand[i], Q().copy(H.q).multiply(this.hq[i]));
+      setWorldQ(R.hand[i], Q().copy(H.q).multiply(this.hq[i])); R.hand[i].scale.multiplyScalar(cfg.hands);
       if (!R.legs) continue;
       const hip = W(R.leg[i], V()), len = hip.distanceTo(W(R.shin[i], _va)) + _va.distanceTo(W(R.foot[i], _vb));
       const air = len * .8 * march(hip, _vb.set(0, -len * .8, 0), .06), sp = Math.min(Math.hypot(pose.v.x, pose.v.z), 5);
@@ -963,7 +963,7 @@ const pos = SPAWN.clone(), vel = V();          // eye position and velocity
 let look = 0, tiltLook = 0;                    // desktop look angles
 function wear() {
   if (me.body) me.body.group.removeFromParent();
-  if (!me.scamp || me.scamp.fur !== cfg.fur) { me.scamp?.dispose(); me.scamp = new Scamp(cfg.fur); me.scamp.fur = cfg.fur; }
+  if (!me.scamp || me.scamp.fur !== cfg.fur) { me.scamp?.dispose(); me.scamp = new Scamp(cfg.fur); me.scamp.fur = cfg.fur; me.scamp.big = true; }
   me.body = cfg.avatar === 'custom' && me.custom ? me.custom : me.scamp;
   scene.add(me.body.group); firstPerson();
 }
@@ -1196,6 +1196,7 @@ const boardTop = card(1024, 220, 2.1, .45); boardTop.position.set(0, 1.76, 0); b
 const cycle = (k, list) => { cfg[k] = list[(list.indexOf(cfg[k]) + 1) % list.length]; };
 const nudge = (k, d, lo, hi) => { cfg[k] = +clamp(cfg[k] + d, lo, hi).toFixed(2); };
 const cap = s => s[0].toUpperCase() + s.slice(1);
+const HANDS = [[1, 'Normal'], [1.5, 'Big'], [2.2, 'Huge']];
 const BTN = [
   ['Avatar', () => cfg.avatar === 'custom' ? 'Your model' : 'Scamp', () => { if (me.custom) cycle('avatar', ['scamp', 'custom']); else cycle('fur', FURS); }],
   ['Smaller', () => `${Math.round(cfg.size * 100)}%`, () => nudge('size', -.05, .4, 2)], ['Bigger', () => `${Math.round(cfg.size * 100)}%`, () => nudge('size', .05, .4, 2)],
@@ -1203,7 +1204,8 @@ const BTN = [
   ['Mode', () => ({ infection: 'Infection', tag: 'Tag', free: 'Free roam' })[cfg.mode], () => { cycle('mode', ['infection', 'tag', 'free']); newRound(); }],
   ['Bots', () => String(cfg.bots), () => { cfg.bots = (cfg.bots + 1) % 7; setBots(); newRound(); }], ['Bot speed', () => cap(cfg.speed), () => cycle('speed', ['chill', 'normal', 'fast'])],
   ['Turning', () => cap(cfg.turn), () => cycle('turn', ['snap', 'smooth'])],
-].map(([name, val, act], i) => { const m = card(300, 200, .47, .4); m.position.set((i % 4 - 1.5) * .52, i < 4 ? 1.24 : .78, .03); board.add(m); return { name, val, act, m, wait: 0 }; });
+  ['Hands', () => HANDS.find(h => h[0] === cfg.hands)?.[1] || 'Big', () => cycle('hands', HANDS.map(h => h[0]))],
+].map(([name, val, act], i) => { const m = card(300, 200, .4, .34); m.position.set((i % 5 - 2) * .44, i < 5 ? 1.22 : .8, .03); board.add(m); return { name, val, act, m, wait: 0 }; });
 const wrist = card(512, 200, .15, .06), shout = card(1024, 220, .9, .19, { depthTest: false }); shout.renderOrder = 9; shout.position.set(0, .12, -1.3); camera.add(shout); scene.add(wrist); shout.visible = wrist.visible = false;
 function panels() {
   boardTop.write(me.it ? '#ff5a36' : '#0c3f3d', [[line1, 78, 84, '#fff6ea'], [line2, 164, 46, me.it ? '#fff6ea' : '#b9d8cf', 'n']]);
@@ -1211,7 +1213,7 @@ function panels() {
   if (inVR) wrist.write(me.it ? '#ff5a36' : '#0c3f3d', [[line1, 70, 62, '#fff6ea'], [line2, 144, 34, '#fff6ea', 'n']]);
 }
 const _bl = V();
-function pokes() { for (const b of BTN) { if (b.wait > time) continue; for (const h of vrHands) if (h.on) { b.m.worldToLocal(_bl.copy(h.last)); if (Math.abs(_bl.x) < .25 && Math.abs(_bl.y) < .21 && Math.abs(_bl.z) < .09) { b.wait = time + .7; b.act(); buzz(h, .6); thump(.3, true); changed(); break; } } } }
+function pokes() { for (const b of BTN) { if (b.wait > time) continue; for (const h of vrHands) if (h.on) { b.m.worldToLocal(_bl.copy(h.last)); if (Math.abs(_bl.x) < .21 && Math.abs(_bl.y) < .18 && Math.abs(_bl.z) < .09) { b.wait = time + .7; b.act(); buzz(h, .6); thump(.3, true); changed(); break; } } } }
 let toastOff = 0;
 function toast(s) { $('toast').textContent = s; $('toast').classList.add('on'); shout.write('', [[s, 110, 130, '#fff6ea']]); toastOff = time + 2.4; }
 
@@ -1304,7 +1306,7 @@ for (const t of ['pointerup', 'pointercancel']) $('view').addEventListener(t, e 
 $('jump').addEventListener('pointerdown', () => { wantJump = true; }); $('grab').addEventListener('pointerdown', () => { grabbing = true; }); for (const t of ['pointerup', 'pointercancel', 'pointerleave']) $('grab').addEventListener(t, () => { grabbing = false; });
 
 /* ------------------------------------------------------------------ menu */
-const OPTS = [['mode', 'Mode', [['infection', 'Infection'], ['tag', 'Tag'], ['free', 'Free roam']]], ['bots', 'Bots', [0, 1, 2, 3, 4, 5, 6].map(n => [n, n])], ['speed', 'Bot speed', [['chill', 'Chill'], ['normal', 'Normal'], ['fast', 'Fast']]], ['arms', 'Arm length', [[1, 'Real'], [1.1, 'Long'], [1.25, 'Longer']]], ['turn', 'VR turning', [['snap', 'Snap'], ['smooth', 'Smooth']]]];
+const OPTS = [['mode', 'Mode', [['infection', 'Infection'], ['tag', 'Tag'], ['free', 'Free roam']]], ['bots', 'Bots', [0, 1, 2, 3, 4, 5, 6].map(n => [n, n])], ['speed', 'Bot speed', [['chill', 'Chill'], ['normal', 'Normal'], ['fast', 'Fast']]], ['arms', 'Arm length', [[1, 'Real'], [1.1, 'Long'], [1.25, 'Longer']]], ['hands', 'Hand size', HANDS], ['turn', 'VR turning', [['snap', 'Snap'], ['smooth', 'Smooth']]]];
 $('opts').innerHTML = OPTS.map(([k, name, vals]) => `<div class="seg" role="group" aria-label="${name}"><span>${name}</span><div>${vals.map(([v, t]) => `<button data-k="${k}" data-v="${v}">${t}</button>`).join('')}</div></div>`).join('');
 $('opts').onclick = e => { const b = e.target.closest('button'); if (!b) return; const { k, v } = b.dataset; cfg[k] = typeof cfg[k] === 'number' ? +v : v; changed(); };
 $('furs').innerHTML = FURS.map((f, i) => `<button data-f="${f}" style="background:${f}" aria-label="Fur colour ${i + 1}"></button>`).join('');
