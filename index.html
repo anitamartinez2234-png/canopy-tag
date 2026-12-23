@@ -129,8 +129,14 @@ h1{font:400 50px/1 "Lilita One",Nunito,sans-serif;margin:0 0 8px;color:var(--sun
   <div id="touch" hidden><div class="pad" id="stick"><i></i></div><button class="btn pad" id="grab">Grab</button><button class="btn pad" id="jump">Jump</button></div>
 </div>
 
+<script>
+// if the game can't start (no 3D graphics, or the 3D library didn't download), say so instead of sitting blank
+window.gameFail = m => { const n = document.getElementById('vrnote'); if (n && !window.game) { n.textContent = m; n.style.color = '#ffb39f'; } };
+addEventListener('error', e => gameFail(/WebGL|context/i.test(e.message || '') ? 'This browser has 3D graphics turned off, so the game can\'t run here. Try another browser or device.' : 'The game couldn\'t start: ' + (e.message || 'unknown error') + '. Reload to try again.'));
+setTimeout(() => gameFail('The game is taking a long time to load. Check your internet connection, then reload.'), 25000);
+</script>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"}}</script>
-<script type="module">
+<script type="module" onerror="gameFail('The 3D library didn\'t download. Check your internet connection, then reload.')">
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { Reflector } from 'three/addons/objects/Reflector.js';
