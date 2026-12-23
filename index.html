@@ -481,7 +481,7 @@ class Arms {
       const s = i ? 1 : -1, [u, f, h] = this.parts[i], H = pose.hands[i];
       const S = _va.set(s * wide, drop, .03).applyQuaternion(bq).add(pose.eye), T = _vb.set(0, 0, .045 * big).applyQuaternion(H.q).add(H.p);
       const L = Math.max(.29, S.distanceTo(T) / 1.96), E = joint(S, T, L, L, _vd.set(s * .7, -.35, .75).applyQuaternion(_qb.setFromAxisAngle(UP, pose.yaw)), _vc);
-      for (const [m, a, b] of [[u, S, E], [f, E, T]]) { const k = _ve.subVectors(b, a).length(); m.position.copy(a); m.quaternion.setFromUnitVectors(UP, _ve.divideScalar(k)); m.scale.set(1, k, 1); m.material = mat; }
+      for (const [m, a, b] of [[u, S, E], [f, E, T]]) { const k = _ve.subVectors(b, a).length(); m.position.copy(a); m.quaternion.setFromUnitVectors(UP, _ve.divideScalar(k)); m.scale.set(big, k, big); m.material = mat; }
       h.position.copy(H.p); h.quaternion.copy(H.q); h.scale.setScalar(big); h.material = mat;
     }
   }
@@ -836,7 +836,30 @@ class Custom {
       this.inner.scale.setScalar(this.s); this.inner.position.set(-mid.x * this.s, .13 - box.max.y * this.s + cfg.off, -mid.z * this.s + .06);
       this.width = null;
     }
-    this.group.updateMatrixWorld(true); this.markHead();
+    this.group.updateMatrixWorld(true); this.markHead(); this.thicken();
+  }
+  thicken() {                   // big hands get arms to match: push arm vertices out from the bone's line, keeping its length
+    const k = cfg.hands, R = this.R; if (!R) return;
+    for (const m of this.meshes) {
+      if (!m.isSkinnedMesh) continue;
+      const g = m.geometry; let pos = g.attributes.position, n = pos.count;
+      if (!g.userData.orig) { if (k === 1) continue; const o = new Float32Array(n * 3); for (let i = 0; i < n; i++) _va.fromBufferAttribute(pos, i).toArray(o, i * 3); g.userData.orig = o; if (pos.isInterleavedBufferAttribute || pos.normalized || !(pos.array instanceof Float32Array)) g.setAttribute('position', pos = new THREE.BufferAttribute(o.slice(), 3)); }
+      const o = g.userData.orig, bones = m.skeleton.bones, bind = m.bindMatrix, unbind = new THREE.Matrix4().copy(bind).invert();
+      const at = b => { const j = bones.indexOf(b); return j < 0 ? null : V().setFromMatrixPosition(new THREE.Matrix4().copy(m.skeleton.boneInverses[j]).invert()); };
+      const segs = []; for (const i of [0, 1]) { const S = at(R.up[i]), E = at(R.low[i]), Wr = at(R.hand[i]); if (S && E) segs.push([bones.indexOf(R.up[i]), S, E]); if (E && Wr) segs.push([bones.indexOf(R.low[i]), E, Wr]); }
+      const si = g.attributes.skinIndex, sw = g.attributes.skinWeight, p = V(), c = V(), line = new THREE.Line3();
+      for (let i = 0; i < n; i++) {
+        p.fromArray(o, i * 3);
+        if (segs.length && k !== 1) {
+          p.applyMatrix4(bind); let best = null, bw = 0, tot = 0;
+          for (const sg of segs) { let w = 0; for (let j = 0; j < 4; j++) if (si.getComponent(i, j) === sg[0]) w += sw.getComponent(i, j); tot += w; if (w > bw) { bw = w; best = sg; } }
+          if (best && tot > .02) { line.set(best[1], best[2]).closestPointToPoint(p, true, c); p.sub(c).multiplyScalar(1 + (k - 1) * Math.min(1, tot)).add(c); }
+          p.applyMatrix4(unbind);
+        }
+        pos.setXYZ(i, p.x, p.y, p.z);
+      }
+      pos.needsUpdate = true;
+    }
   }
   markHead() {                  // which vertices would sit in front of your eyes
     const sub = new Set(), across = []; this.R?.head.traverse(o => sub.add(o)); const p = V();
@@ -1306,7 +1329,7 @@ for (const t of ['pointerup', 'pointercancel']) $('view').addEventListener(t, e 
 $('jump').addEventListener('pointerdown', () => { wantJump = true; }); $('grab').addEventListener('pointerdown', () => { grabbing = true; }); for (const t of ['pointerup', 'pointercancel', 'pointerleave']) $('grab').addEventListener(t, () => { grabbing = false; });
 
 /* ------------------------------------------------------------------ menu */
-const OPTS = [['mode', 'Mode', [['infection', 'Infection'], ['tag', 'Tag'], ['free', 'Free roam']]], ['bots', 'Bots', [0, 1, 2, 3, 4, 5, 6].map(n => [n, n])], ['speed', 'Bot speed', [['chill', 'Chill'], ['normal', 'Normal'], ['fast', 'Fast']]], ['arms', 'Arm length', [[1, 'Real'], [1.1, 'Long'], [1.25, 'Longer']]], ['hands', 'Hand size', HANDS], ['turn', 'VR turning', [['snap', 'Snap'], ['smooth', 'Smooth']]]];
+const OPTS = [['mode', 'Mode', [['infection', 'Infection'], ['tag', 'Tag'], ['free', 'Free roam']]], ['bots', 'Bots', [0, 1, 2, 3, 4, 5, 6].map(n => [n, n])], ['speed', 'Bot speed', [['chill', 'Chill'], ['normal', 'Normal'], ['fast', 'Fast']]], ['arms', 'Arm length', [[1, 'Real'], [1.1, 'Long'], [1.25, 'Longer']]], ['hands', 'Hands, arms', HANDS], ['turn', 'VR turning', [['snap', 'Snap'], ['smooth', 'Smooth']]]];
 $('opts').innerHTML = OPTS.map(([k, name, vals]) => `<div class="seg" role="group" aria-label="${name}"><span>${name}</span><div>${vals.map(([v, t]) => `<button data-k="${k}" data-v="${v}">${t}</button>`).join('')}</div></div>`).join('');
 $('opts').onclick = e => { const b = e.target.closest('button'); if (!b) return; const { k, v } = b.dataset; cfg[k] = typeof cfg[k] === 'number' ? +v : v; changed(); };
 $('furs').innerHTML = FURS.map((f, i) => `<button data-f="${f}" style="background:${f}" aria-label="Fur colour ${i + 1}"></button>`).join('');
@@ -1315,7 +1338,7 @@ $('who').onclick = e => { const v = e.target.closest('button')?.dataset.v; if (v
 for (const k of ['size', 'off']) $(k).oninput = e => { cfg[k] = +e.target.value; changed(); };
 $('spin').onclick = () => { cfg.yaw = (cfg.yaw + 1) % 4; changed(); }; $('tip').onclick = () => { cfg.tilt = (cfg.tilt + 1) % 4; changed(); };
 let fitted = '';
-function changed() { const key = [cfg.size, cfg.off, cfg.yaw, cfg.tilt].join(); if (me.custom && key !== fitted) { try { me.custom.calibrate(); } catch {} fitted = key; } wear(); sync(); save(); }
+function changed() { const key = [cfg.size, cfg.off, cfg.yaw, cfg.tilt, cfg.hands].join(); if (me.custom && key !== fitted) { try { me.custom.calibrate(); } catch {} fitted = key; } wear(); sync(); save(); }
 function sync() {
   for (const b of document.querySelectorAll('#opts button')) b.setAttribute('aria-pressed', String(cfg[b.dataset.k]) === b.dataset.v);
   for (const b of $('who').children) b.setAttribute('aria-pressed', b.dataset.v === (me.custom ? cfg.avatar : 'scamp'));
@@ -1332,7 +1355,7 @@ async function useFiles(files, fresh) {
     window.PRE_RIG?.(out.model);
     if (window.FORCE_AUTORIG || !findRig(out.model, out.vrm)) { try { out.rig = autoRig(out.model); } catch (x) { console.warn('auto-rig failed', x); } }
     if (fresh) Object.assign(cfg, { size: 1, off: 0, yaw: 0, tilt: 0, avatar: 'custom' });
-    const c = new Custom(out); me.custom?.dispose(); if (me.body === me.custom) me.body = null; me.custom = c; fitted = [cfg.size, cfg.off, cfg.yaw, cfg.tilt].join(); uHide.value = 0;
+    const c = new Custom(out); me.custom?.dispose(); if (me.body === me.custom) me.body = null; me.custom = c; fitted = [cfg.size, cfg.off, cfg.yaw, cfg.tilt, cfg.hands].join(); uHide.value = 0;
     const parts = c.R?.legs ? 'head, arms and legs' : 'head and arms';
     let msg = `${out.name}: ` + (c.R?.auto ? `it had no skeleton I could use, so I built one. Its own ${parts} now follow your headset and controllers.` : c.R ? `rig found, so its ${parts} follow your headset and controllers.` : 'I couldn\'t find arms on this shape, so I gave it a pair. Characters standing in a T or A pose, arms away from the body, get their own arms moving.');
     if (c.R) msg += ' If it faces the wrong way, use Turn 90°.'; else msg += ' If it faces the wrong way, use Turn and Tip.';
