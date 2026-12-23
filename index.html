@@ -593,18 +593,22 @@ function autoRig(model) {
   });
   const torso = []; for (let k = 0; k < NS; k++) { const yr = (k + .5) / NS; if (yr > .38 && yr < .75 && half[k] > 0) torso.push(half[k]); }
   if (!torso.length) return null;
-  const med = [...torso].sort((a, b) => a - b)[torso.length >> 1], T = Math.max(...torso.filter(h => h <= med * 1.5));
+  const med = [...torso].sort((a, b) => a - b)[torso.length >> 1], T0 = Math.max(...torso.filter(h => h <= med * 1.5));
   // legs: the lower body splits in two near the middle; the crotch is where it stops splitting
-  const split = k => { let l = 0, r = 0; for (const s of segs[k] || []) { const m = (s[0] + s[1]) / 2; if (Math.abs(m - uc) < T * 1.05) { if (m < uc) l++; else r++; } } return l && r; };
+  const split = k => { let l = 0, r = 0; for (const s of segs[k] || []) { const m = (s[0] + s[1]) / 2; if (Math.abs(m - uc) < T0 * 1.05) { if (m < uc) l++; else r++; } } return l && r; };
   let crotch = null, lo = 0, hi = 0; for (let k = slice(.08); k < slice(.3); k++) { hi++; if (split(k)) lo++; }
   if (lo >= hi * .6) for (let k = slice(.3); k < slice(.65); k++) if (!split(k) && !split(k + 1)) { crotch = k / NS; break; }
-  if (crotch === null || crotch < .25 || crotch > .62) crotch = .47;   // legs together, or a long coat: assume human proportions
-  const armMin = crotch !== null ? crotch + .02 : .36;
-  const central = (u, k) => { const c = cb[k]; return !c || (u >= c[0] - gap * .5 && u <= c[1] + gap * .5); };
-  const candidate = (u, yr) => { const d = Math.abs(u - uc), k = slice(yr); return yr < .95 && ((yr > armMin && (!central(u, k) || d > T * 1.1)) || (yr > .28 && d > T * 1.25)); };
+  const found = crotch !== null && crotch >= .25 && crotch <= .62; if (!found) crotch = .47;   // legs together, or a long coat: assume human proportions for now
+  // arms that hang flush against the body make the chest look twice as wide; the hips give the real body width then
+  let legHalf = 0; for (let k = slice(found ? crotch - .12 : .25); k <= slice(found ? crotch - .04 : .32); k++) for (const sg of segs[k] || []) if (Math.abs((sg[0] + sg[1]) / 2 - uc) < T0 * 1.05) legHalf = Math.max(legHalf, uc - sg[0], sg[1] - uc);
+  const armMin = found ? crotch + .02 : .3, central = (u, k) => { const c = cb[k]; return !c || (u >= c[0] - gap * .5 && u <= c[1] + gap * .5); };
   // 4. each arm is the connected lump that reaches furthest out on its side
   const cell = .03 * H, key = (u, yr, w) => Math.floor(u / cell) + ',' + Math.floor(yr * H / cell) + ',' + Math.floor(w / cell);
-  const arms = [], near = (vox, u, yr, w) => { const a = Math.floor(u / cell), b = Math.floor(yr * H / cell), c = Math.floor(w / cell); for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++) for (let z = -1; z <= 1; z++) if (vox.has((a + x) + ',' + (b + y) + ',' + (c + z))) return true; return false; };
+  const med1 = a => a.length ? [...a].sort((x, y) => x - y)[a.length >> 1] : 0;
+  const findArms = (T, out1) => {
+  const candidate = (u, yr) => { const d = Math.abs(u - uc), k = slice(yr); return yr < .95 && ((yr > armMin && (!central(u, k) || d > T * out1)) || (found && out1 > 1 && yr > .28 && d > T * 1.25)); };
+  const near = (vox, u, yr, w) => { const a = Math.floor(u / cell), b = Math.floor(yr * H / cell), c = Math.floor(w / cell); for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++) for (let z = -1; z <= 1; z++) if (vox.has((a + x) + ',' + (b + y) + ',' + (c + z))) return true; return false; };
+  const arms = [];
   for (const s of [0, 1]) {   // 0 = the character's left
     const cand = [], vox = new Map(); let far = -1, fd = 0;
     for (let i = 0; i < cnt; i++) { const d = (U[i] - uc) * (s ? -1 : 1); if (d > 0 && candidate(U[i], Y[i])) { cand.push(i); const kk = key(U[i], Y[i], Wf[i]); if (!vox.has(kk)) vox.set(kk, []); vox.get(kk).push(i); if (d > fd) { fd = d; far = i; } } }
@@ -612,18 +616,33 @@ function autoRig(model) {
     const seen = new Set([key(U[far], Y[far], Wf[far])]), todo = [...seen];
     while (todo.length) { const [a, b, c] = todo.pop().split(',').map(Number);
       for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++) for (let z = -1; z <= 1; z++) { const n = (a + x) + ',' + (b + y) + ',' + (c + z); if (vox.has(n) && !seen.has(n)) { seen.add(n); todo.push(n); } } }
-    const pts = cand.filter(i => seen.has(key(U[i], Y[i], Wf[i])));
+    let pts = cand.filter(i => seen.has(key(U[i], Y[i], Wf[i])));
     if (pts.length < cnt * .004) return null;
-    const byD = [...pts].sort((a, b) => Math.abs(U[a] - uc) - Math.abs(U[b] - uc)), root = V();
-    const nr = Math.max(1, Math.floor(byD.length * .15)); for (let j = 0; j < nr; j++) root.add(V(U[byD[j]], Y[byD[j]] * H + y0, Wf[byD[j]])); root.divideScalar(nr);
-    let tip = null, td = 0; for (const i of pts) { const p = V(U[i], Y[i] * H + y0, Wf[i]), d = p.distanceTo(root); if (d > td) { td = d; tip = p; } }
-    if (td < .15 * H) return null;
-    const dir = tip.clone().sub(root).divideScalar(td), out = Math.abs(dir.x);
-    const S = root.clone().addScaledVector(dir, -clamp((Math.abs(root.x - uc) - .75 * T) / Math.max(out, .2), 0, .12 * H));
+    // the shoulder is the part of the arm nearest the middle of the body at the arm's top; the hand is the far end
+    let top = -Infinity, wc = 0; for (const i of pts) { top = Math.max(top, Y[i]); wc += Wf[i]; } wc /= pts.length;
+    const C = V(uc, top * H + y0, wc), P3 = i => V(U[i], Y[i] * H + y0, Wf[i]);
+    // the arm's long axis runs down the middle of its points, whatever its thickness
+    const m = V(), e = V(), axis = list => { const sub = list.filter((_, j) => j % Math.max(1, Math.floor(list.length / 4000)) === 0), cv = [0, 0, 0, 0, 0, 0]; m.set(0, 0, 0);
+      for (const i of sub) m.add(P3(i)); m.divideScalar(sub.length);
+      for (const i of sub) { const d = P3(i).sub(m); cv[0] += d.x * d.x; cv[1] += d.x * d.y; cv[2] += d.x * d.z; cv[3] += d.y * d.y; cv[4] += d.y * d.z; cv[5] += d.z * d.z; }
+      e.set(1, 1, 1).normalize(); for (let it = 0; it < 40; it++) e.set(cv[0] * e.x + cv[1] * e.y + cv[2] * e.z, cv[1] * e.x + cv[3] * e.y + cv[4] * e.z, cv[2] * e.x + cv[4] * e.y + cv[5] * e.z).normalize(); };
+    const off = i => P3(i).sub(m).cross(e).length();
+    axis(pts); const thin = med1(pts.filter((_, j) => j % 5 === 0).map(off)); pts = pts.filter(i => off(i) < thin * 3 + .01 * H); axis(pts);
+    seen.clear(); for (const i of pts) seen.add(key(U[i], Y[i], Wf[i]));
+    let t0 = Infinity, t1 = -Infinity; for (const i of pts) { const t = P3(i).sub(m).dot(e); t0 = Math.min(t0, t); t1 = Math.max(t1, t); }
+    let S = m.clone().addScaledVector(e, t0), tip = m.clone().addScaledVector(e, t1);
+    if (tip.distanceToSquared(C) < S.distanceToSquared(C)) [S, tip] = [tip, S];   // the shoulder is the end nearest the top of the body
+    if (S.distanceTo(tip) < .15 * H) return null;
     arms.push({ S, tip, len: tip.distanceTo(S), vox: seen, E: S.clone().lerp(tip, .43), W: S.clone().lerp(tip, .76) });
   }
+  return { arms, candidate, near, T }; };
+  // first look for arms held away from the body; failing that, arms hanging flush against it (the hips give the body's real width then)
+  const got = findArms(T0, 1.1) || (legHalf > 0 && T0 > legHalf * 1.4 ? findArms(legHalf * 1.01, 1) : null);
+  if (!got) return null;
+  const { arms, candidate, near, T } = got;
+  // legs that touch never split apart: take the bottom of hanging arms as the hip line instead
+  if (!found) { const bottom = Math.min(...arms.map(a => Math.min(a.S.y, a.tip.y))), hang = arms.every(a => Math.abs(a.tip.clone().sub(a.S).normalize().y) > .8); if (hang) crotch = clamp((bottom - y0) / H, .3, .47); }
   const neck = Math.min(y1 - .1 * H, Math.max(arms[0].S.y, arms[1].S.y) + .03 * H);
-  const med1 = a => a.length ? [...a].sort((x, y) => x - y)[a.length >> 1] : 0;
   const wHead = med1([...Array(cnt).keys()].filter(i => Y[i] * H + y0 > neck).map(i => Wf[i]));
   const wBody = med1([...Array(cnt).keys()].filter(i => Y[i] > .4 && Y[i] < .7).map(i => Wf[i]));
   const hips = crotch !== null ? y0 + (crotch + .03) * H : y0 + .5 * H;
@@ -645,13 +664,23 @@ function autoRig(model) {
   const skeleton = new THREE.Skeleton(bones);
   // 6. weights: each vertex follows the bone of the part it belongs to, blended across the joints
   const bi = n => spec.findIndex(s => s[0] === n);
+  const allVerts = parts.reduce((t, q) => t + q.n, 0);
   for (const { m, g, wp, n } of parts) {
-    const si = new Uint16Array(n * 4), sw = new Float32Array(n * 4), p = V();
+    const si = new Uint16Array(n * 4), sw = new Float32Array(n * 4), p = V(), isArm = new Uint8Array(n);
+    for (let i = 0; i < n; i++) { p.fromArray(wp, i * 3); const u = p.dot(L), yr = (p.y - y0) / H; isArm[i] = candidate(u, yr) && near(arms[u > uc ? 0 : 1].vox, u, yr, p.dot(F)) ? 1 : 0; }
+    { // a separate small piece (a blocky arm, a sleeve) goes all one way: mostly arm means all arm
+      const par = new Int32Array(n).map((_, i) => i), find = i => { while (par[i] !== i) i = par[i] = par[par[i]]; return i; }, join = (a, b) => { a = find(a); b = find(b); if (a !== b) par[a] = b; };
+      const ix = g.index, weld = new Map(), q = 1e4 / H;
+      for (let t = 0, nt = ix ? ix.count : n; t + 2 < nt; t += 3) { const a = ix ? ix.getX(t) : t; join(a, ix ? ix.getX(t + 1) : t + 1); join(a, ix ? ix.getX(t + 2) : t + 2); }
+      for (let i = 0; i < n; i++) { const k = Math.round(wp[i * 3] * q) + ',' + Math.round(wp[i * 3 + 1] * q) + ',' + Math.round(wp[i * 3 + 2] * q); if (weld.has(k)) join(i, weld.get(k)); else weld.set(k, i); }
+      const size = new Map(), army = new Map(); for (let i = 0; i < n; i++) { const r = find(i); size.set(r, (size.get(r) || 0) + 1); army.set(r, (army.get(r) || 0) + isArm[i]); }
+      for (let i = 0; i < n; i++) { const r = find(i), c = size.get(r); if (c < allVerts * .25 && c > 3) isArm[i] = army.get(r) / c > .35 ? 1 : army.get(r) / c < .1 ? 0 : isArm[i]; }
+    }
     for (let i = 0; i < n; i++) {
       p.fromArray(wp, i * 3); const u = p.dot(L), y = p.y, yr = (y - y0) / H, w = p.dot(F), ws = [];
       const add = (b, x) => { if (x > 1e-3) ws.push([b, x]); };
       const side = u > uc ? 0 : 1, a = arms[side];
-      if (candidate(u, yr) && near(a.vox, u, yr, w)) {
+      if (isArm[i]) {
         const n2 = side ? 'Right' : 'Left', t = V(u, y, w).sub(a.S).dot(a.tip.clone().sub(a.S)) / (a.len * a.len);
         const fa = smooth(t, .38, .48), hd = smooth(t, .71, .79), body = (1 - smooth(t, 0, .1)) * .5;
         add(bi('Spine'), body); add(bi(n2 + 'Arm'), (1 - fa) * (1 - body)); add(bi(n2 + 'ForeArm'), (fa - hd) * (1 - body)); add(bi(n2 + 'Hand'), hd * (1 - body));
@@ -1220,6 +1249,7 @@ async function useFiles(files, fresh) {
   say(`Opening ${files.length === 1 ? files[0].name : files.length + ' files'}…`);
   try {
     const out = await readModel(files);
+    window.PRE_RIG?.(out.model);
     if (window.FORCE_AUTORIG || !findRig(out.model, out.vrm)) { try { out.rig = autoRig(out.model); } catch (x) { console.warn('auto-rig failed', x); } }
     if (fresh) Object.assign(cfg, { size: 1, off: 0, yaw: 0, tilt: 0, avatar: 'custom' });
     const c = new Custom(out); me.custom?.dispose(); if (me.body === me.custom) me.body = null; me.custom = c; fitted = [cfg.size, cfg.off, cfg.yaw, cfg.tilt].join(); uHide.value = 0;
