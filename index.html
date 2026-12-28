@@ -98,7 +98,8 @@ h1{font:400 50px/1 "Lilita One",Nunito,sans-serif;margin:0 0 8px;color:var(--sun
   </dl>
   <h2>On a keyboard</h2>
   <dl>
-    <dt>W A S D</dt><dd>Run. The mouse looks around.</dd>
+    <dt>W A S D</dt><dd>Run.</dd>
+    <dt>Look</dt><dd>Move the mouse or a finger on the touchpad, or swipe with two fingers. Q E or ← → turn too.</dd>
     <dt>Space</dt><dd>Jump off the ground, or off a wall you're touching.</dd>
     <dt>Shift</dt><dd>Hold to grab and climb whatever is next to you.</dd>
     <dt>V</dt><dd>Switch between first and third person.</dd>
@@ -114,6 +115,8 @@ h1{font:400 50px/1 "Lilita One",Nunito,sans-serif;margin:0 0 8px;color:var(--sun
 #toast{position:absolute;left:50%;top:26%;transform:translateX(-50%);width:90%;text-align:center;font:400 44px/1.05 "Lilita One",Nunito,sans-serif;color:#fff;text-shadow:0 3px 0 #0c3f3d;opacity:0;transition:opacity .25s}
 #toast.on{opacity:1}
 #back{position:absolute;left:14px;top:16px;pointer-events:auto}
+#hint{position:absolute;left:50%;bottom:18px;transform:translateX(-50%);max-width:calc(100% - 28px);background:#0c3f3dd9;border-radius:12px;padding:8px 16px;font-size:15px;font-weight:700;text-align:center;transition:opacity .4s}
+#hint.off{opacity:0}
 .pad{position:absolute;bottom:26px;pointer-events:auto;touch-action:none;user-select:none;-webkit-user-select:none}
 #stick{left:22px;width:128px;height:128px;border-radius:50%;background:#0c3f3d99}
 #stick i{position:absolute;left:36px;top:36px;width:56px;height:56px;border-radius:50%;background:var(--ink)}
@@ -126,6 +129,7 @@ h1{font:400 50px/1 "Lilita One",Nunito,sans-serif;margin:0 0 8px;color:var(--sun
   <button class="btn" id="back">Menu</button>
   <div id="stat"><span id="s1"></span><small id="s2"></small></div>
   <div id="toast" role="status"></div>
+  <div id="hint" class="off"></div>
   <div id="touch" hidden><div class="pad" id="stick"><i></i></div><button class="btn pad" id="grab">Grab</button><button class="btn pad" id="jump">Jump</button></div>
 </div>
 
@@ -152,7 +156,7 @@ const pickOne = a => a[Math.floor(Math.random() * a.length)];
 const damp = (rate, dt) => 1 - Math.exp(-rate * dt);
 
 /* ------------------------------------------------------------------ settings */
-const cfg = { avatar: 'scamp', fur: '#c9824a', size: 1, off: 0, yaw: 0, tilt: 0, mode: 'infection', bots: 4, speed: 'normal', arms: 1.1, turn: 'snap', hands: 1.5, best: 0 };
+const cfg = { avatar: 'scamp', fur: '#c9824a', size: 1, off: 0, yaw: 0, tilt: 0, mode: 'infection', bots: 4, speed: 'normal', arms: 1.1, turn: 'snap', hands: 1.5, look: 'normal', best: 0 };
 try { Object.assign(cfg, JSON.parse(localStorage.getItem('canopy-tag') || '{}')); } catch {}
 const save = () => { try { localStorage.setItem('canopy-tag', JSON.stringify(cfg)); } catch {} };
 const FURS = ['#c9824a', '#8d6bc7', '#3fa7b5', '#f0a4b8', '#e9e0cf', '#6b5148', '#6fae52'];
@@ -1101,7 +1105,8 @@ const keys = new Set(), stick = { x: 0, y: 0 }; let wantJump = false, grabbing =
 const flat = V(), fwd = V(), right = V(), nrm = V();
 function walk(dt) {
   fwd.set(-Math.sin(look), 0, -Math.cos(look)); right.set(Math.cos(look), 0, -Math.sin(look));
-  const x = (keys.has('KeyD') || keys.has('ArrowRight')) - (keys.has('KeyA') || keys.has('ArrowLeft')) + stick.x, y = (keys.has('KeyW') || keys.has('ArrowUp')) - (keys.has('KeyS') || keys.has('ArrowDown')) - stick.y;
+  const spin = (keys.has('ArrowLeft') || keys.has('KeyQ')) - (keys.has('ArrowRight') || keys.has('KeyE')) + edgeTurn(); if (spin) look += spin * 2.4 * LOOK[cfg.look] / LOOK.normal * dt;
+  const x = keys.has('KeyD') - keys.has('KeyA') + stick.x, y = (keys.has('KeyW') || keys.has('ArrowUp')) - (keys.has('KeyS') || keys.has('ArrowDown')) - stick.y;
   flat.set(0, 0, 0).addScaledVector(fwd, y).addScaledVector(right, x).clampLength(0, 1);
   const chest = pos.clone(); chest.y -= .25; near = distP(chest); const ice = hitSlip > .5; normal(chest, nrm); jumpWait -= dt;
   const grounded = near < .55 && nrm.y > .5, grab = (grabbing || keys.has('ShiftLeft') || keys.has('ShiftRight')) && near < .75 && jumpWait <= 0;
@@ -1306,9 +1311,15 @@ function posePreview(dt) {
 }
 
 /* ------------------------------------------------------------------ going in and out of play */
+let hintOff = 0;
+function hint() {
+  if (inVR || coarse || state !== 'play') return;
+  $('hint').textContent = locked ? 'Move the mouse or touchpad to look around. Esc for the menu.' : 'Move a finger on the touchpad, swipe with two, or press ← → to look around. Rest the pointer at a side to keep turning.';
+  $('hint').classList.remove('off'); clearTimeout(hintOff); hintOff = setTimeout(() => $('hint').classList.add('off'), 7000);
+}
 function begin() { state = 'play'; menuShift = false; $('menu').hidden = true; $('hud').hidden = inVR; setBots(); bots.forEach(b => { b.body.group.visible = true; b.home(); }); newRound(inVR ? 15 : 10); vel.set(0, 0, 0); pos.copy(SPAWN); look = 0; tiltLook = -.08; pose.hands.forEach(h => h.set = false); resize(); firstPerson(); sound(); }
 function toMenu() { state = 'menu'; menuShift = true; keys.clear(); stick.x = stick.y = 0; grabbing = false; me.it = false; $('menu').hidden = false; $('hud').hidden = true; bots.forEach(b => b.body.group.visible = false); wrist.visible = shout.visible = false; if (document.pointerLockElement) document.exitPointerLock(); resize(); firstPerson(); sync(); }
-$('flat').onclick = () => { inVR = false; begin(); $('flat').blur(); lock(); };
+$('flat').onclick = () => { inVR = false; begin(); $('flat').blur(); lock(); setTimeout(hint, 300); };
 $('back').onclick = toMenu;
 const coarse = matchMedia('(pointer:coarse)').matches; $('touch').hidden = !coarse;
 function lock() { if (coarse) return; try { $('view').requestPointerLock()?.catch?.(() => {}); } catch {} }
@@ -1331,19 +1342,36 @@ navigator.xr?.addEventListener?.('devicechange', checkXR);
 
 addEventListener('keydown', e => { if (state !== 'play' || inVR) return; if (e.code === 'Escape') return toMenu(); if (e.code === 'KeyV' && !e.repeat) { view3 = !view3; firstPerson(); } if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) wantJump = true; } if (/^Arrow/.test(e.code)) e.preventDefault(); keys.add(e.code); });
 addEventListener('keyup', e => keys.delete(e.code)); addEventListener('blur', () => keys.clear());
-let locked = false; document.addEventListener('pointerlockchange', () => { const was = locked; locked = !!document.pointerLockElement; if (was && !locked && state === 'play' && !inVR) toMenu(); });
+let locked = false; document.addEventListener('pointerlockchange', () => { const was = locked; locked = !!document.pointerLockElement; if (was && !locked && state === 'play' && !inVR) toMenu(); hint(); });
 const turnLook = (x, y, k) => { look -= x * k; tiltLook = clamp(tiltLook - y * k, -1.35, 1.35); };
-document.addEventListener('mousemove', e => { if (locked && state === 'play') turnLook(clamp(e.movementX, -200, 200), clamp(e.movementY, -200, 200), .0023); });
+const LOOK = { slow: .0015, normal: .0026, fast: .0042 };
+/* Laptops: the mouse looks around even when the browser won't capture it (the Claude view can't).
+   Then plain finger moves on the touchpad turn you, and resting the pointer near a side edge keeps turning. */
+const cursor = { x: -1, in: false };
+const free = () => state === 'play' && !inVR && !locked && !coarse;
+function edgeTurn() { if (!free() || !cursor.in || drag) return 0; const f = cursor.x / innerWidth; return f < .08 ? (.08 - f) / .08 : f > .92 ? -(f - .92) / .08 : 0; }
+document.addEventListener('mousemove', e => {
+  cursor.x = e.clientX; cursor.in = true;
+  if (state !== 'play' || inVR) return;
+  if (locked) turnLook(clamp(e.movementX, -200, 200), clamp(e.movementY, -200, 200), LOOK[cfg.look]);
+  else if (free() && !drag && !e.target.closest?.('button')) turnLook(clamp(e.movementX, -80, 80), clamp(e.movementY, -80, 80), LOOK[cfg.look] * .9);
+});
+document.addEventListener('mouseleave', () => { cursor.in = false; });
+// two-finger swipe on a touchpad (or a scroll wheel) turns too
+addEventListener('wheel', e => {
+  if (state !== 'play' || inVR || e.ctrlKey) return; e.preventDefault();
+  const k = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? innerHeight : 1; turnLook(clamp(e.deltaX * k, -150, 150), clamp(e.deltaY * k, -150, 150), LOOK[cfg.look] * .8); hint();
+}, { passive: false });
 let drag = null;
 $('view').addEventListener('pointerdown', e => { if (drag) return; drag = { id: e.pointerId, x: e.clientX, y: e.clientY }; try { $('view').setPointerCapture(e.pointerId); } catch {} if (state === 'play' && !locked) lock(); });
-$('view').addEventListener('pointermove', e => { if (!drag || drag.id !== e.pointerId || locked) return; const x = e.clientX - drag.x, y = e.clientY - drag.y; drag.x = e.clientX; drag.y = e.clientY; if (state === 'menu') menuYaw += x * .01; else turnLook(x, y, coarse ? .006 : .004); });
+$('view').addEventListener('pointermove', e => { if (!drag || drag.id !== e.pointerId || locked || (e.pointerType === 'mouse' && state === 'play')) return; const x = e.clientX - drag.x, y = e.clientY - drag.y; drag.x = e.clientX; drag.y = e.clientY; if (state === 'menu') menuYaw += x * .01; else turnLook(x, y, coarse ? .006 : .004); });
 for (const t of ['pointerup', 'pointercancel']) $('view').addEventListener(t, e => { if (drag?.id === e.pointerId) drag = null; });
 { const s = $('stick'), k = s.firstElementChild; const mv = e => { const r = s.getBoundingClientRect(); let x = (e.clientX - r.left - 64) / 50, y = (e.clientY - r.top - 64) / 50; const l = Math.hypot(x, y); if (l > 1) { x /= l; y /= l; } stick.x = x; stick.y = y; k.style.transform = `translate(${x * 40}px,${y * 40}px)`; };
   s.addEventListener('pointerdown', e => { s.setPointerCapture(e.pointerId); mv(e); }); s.addEventListener('pointermove', e => { if (s.hasPointerCapture(e.pointerId)) mv(e); }); for (const t of ['pointerup', 'pointercancel']) s.addEventListener(t, () => { stick.x = stick.y = 0; k.style.transform = ''; }); }
 $('jump').addEventListener('pointerdown', () => { wantJump = true; }); $('grab').addEventListener('pointerdown', () => { grabbing = true; }); for (const t of ['pointerup', 'pointercancel', 'pointerleave']) $('grab').addEventListener(t, () => { grabbing = false; });
 
 /* ------------------------------------------------------------------ menu */
-const OPTS = [['mode', 'Mode', [['infection', 'Infection'], ['tag', 'Tag'], ['free', 'Free roam']]], ['bots', 'Bots', [0, 1, 2, 3, 4, 5, 6].map(n => [n, n])], ['speed', 'Bot speed', [['chill', 'Chill'], ['normal', 'Normal'], ['fast', 'Fast']]], ['arms', 'Arm length', [[1, 'Real'], [1.1, 'Long'], [1.25, 'Longer']]], ['hands', 'Hands, arms', HANDS], ['turn', 'VR turning', [['snap', 'Snap'], ['smooth', 'Smooth']]]];
+const OPTS = [['mode', 'Mode', [['infection', 'Infection'], ['tag', 'Tag'], ['free', 'Free roam']]], ['bots', 'Bots', [0, 1, 2, 3, 4, 5, 6].map(n => [n, n])], ['speed', 'Bot speed', [['chill', 'Chill'], ['normal', 'Normal'], ['fast', 'Fast']]], ['arms', 'Arm length', [[1, 'Real'], [1.1, 'Long'], [1.25, 'Longer']]], ['hands', 'Hands, arms', HANDS], ['look', 'Mouse speed', [['slow', 'Slow'], ['normal', 'Normal'], ['fast', 'Fast']]], ['turn', 'VR turning', [['snap', 'Snap'], ['smooth', 'Smooth']]]];
 $('opts').innerHTML = OPTS.map(([k, name, vals]) => `<div class="seg" role="group" aria-label="${name}"><span>${name}</span><div>${vals.map(([v, t]) => `<button data-k="${k}" data-v="${v}">${t}</button>`).join('')}</div></div>`).join('');
 $('opts').onclick = e => { const b = e.target.closest('button'); if (!b) return; const { k, v } = b.dataset; cfg[k] = typeof cfg[k] === 'number' ? +v : v; changed(); };
 $('furs').innerHTML = FURS.map((f, i) => `<button data-f="${f}" style="background:${f}" aria-label="Fur colour ${i + 1}"></button>`).join('');
