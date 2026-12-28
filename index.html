@@ -15,12 +15,12 @@ body{margin:0;background:var(--sky);color:var(--ink);font:500 16px/1.5 Nunito,sy
 button,input,select{font:inherit;color:inherit}
 :focus-visible{outline:3px solid var(--sun);outline-offset:2px}
 [hidden]{display:none!important}
-#view{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
+#view{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;outline:none}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
 <body>
-<canvas id="view" aria-label="Game view"></canvas>
+<canvas id="view" aria-label="Game view" tabindex="0"></canvas>
 
 <style>
 #menu{position:fixed;inset:0 auto 0 0;width:min(430px,100%);background:var(--leaf);padding:26px 26px 40px;overflow-y:auto;overscroll-behavior:contain}
@@ -1344,10 +1344,16 @@ function posePreview(dt) {
 let hintOff = 0;
 function hint() {
   if (inVR || touchMode || state !== 'play') return;
-  $('hint').textContent = locked ? 'Move the mouse or touchpad to look around. Esc for the menu.' : 'Move a finger on the touchpad, swipe with two, or press ← → to look around. Rest the pointer at a side to keep turning.';
+  $('hint').textContent = locked ? 'Move the mouse or touchpad to look around. Esc for the menu.' : coarse ? 'W A S D to run. Swipe with two fingers on the touchpad, drag, or press Q E or ← → to look around.' : 'Move a finger on the touchpad, swipe with two, or press ← → to look around. Rest the pointer at a side to keep turning.';
   $('hint').classList.remove('off'); clearTimeout(hintOff); hintOff = setTimeout(() => $('hint').classList.add('off'), 7000);
 }
-function begin() { state = 'play'; menuShift = false; $('menu').hidden = true; $('hud').hidden = inVR; setBots(); bots.forEach(b => { b.body.group.visible = true; b.home(); }); newRound(inVR ? 15 : 10); vel.set(0, 0, 0); pos.copy(SPAWN); look = 0; tiltLook = -.08; pose.hands.forEach(h => h.set = false); resize(); firstPerson(); sound(); }
+/* Some keyboards (a Bluetooth one on a Quest, say) leave the key's position code empty and only say which letter it typed */
+function keyCode(e) {
+  if (e.code && e.code !== 'Unidentified') return e.code;
+  const k = e.key || ''; if (k === ' ' || k === 'Spacebar') return 'Space'; if (/^[a-z]$/i.test(k)) return 'Key' + k.toUpperCase();
+  if (/^(Up|Down|Left|Right)$/.test(k)) return 'Arrow' + k; if (k === 'Shift') return 'ShiftLeft'; if (k === 'Esc') return 'Escape'; return k;
+}
+function begin() { state = 'play'; menuShift = false; $('menu').hidden = true; $('hud').hidden = inVR; setBots(); bots.forEach(b => { b.body.group.visible = true; b.home(); }); newRound(inVR ? 15 : 10); vel.set(0, 0, 0); pos.copy(SPAWN); look = 0; tiltLook = -.08; pose.hands.forEach(h => h.set = false); resize(); firstPerson(); sound(); try { $('view').focus({ preventScroll: true }); } catch {} }
 function toMenu() { state = 'menu'; menuShift = true; keys.clear(); stick.x = stick.y = 0; grabbing = false; me.it = false; $('menu').hidden = false; $('hud').hidden = true; bots.forEach(b => b.body.group.visible = false); wrist.visible = shout.visible = false; if (document.pointerLockElement) document.exitPointerLock(); resize(); firstPerson(); sync(); }
 $('flat').onclick = () => { inVR = false; begin(); $('flat').blur(); lock(); setTimeout(hint, 300); };
 $('back').onclick = toMenu;
@@ -1355,7 +1361,7 @@ const coarse = matchMedia('(pointer:coarse)').matches; let touchMode = coarse, l
 const setTouch = on => { if (touchMode === on) return; touchMode = on; $('touch').hidden = !on; if (!on) hint(); }; $('touch').hidden = !coarse;
 addEventListener('pointerdown', e => { lastType = e.pointerType; if (e.pointerType === 'touch') setTouch(true); }, true);
 addEventListener('pointermove', e => { lastType = e.pointerType; }, true);
-function lock() { if (lastType === 'touch') return; try { $('view').requestPointerLock()?.catch?.(() => {}); } catch {} }
+function lock() { if (lastType === 'touch' || coarse) return; /* headsets: the hand pointer must stay free */ try { $('view').requestPointerLock()?.catch?.(() => {}); } catch {} }
 const xrSay = s => { $('vrnote').textContent = s; };
 const HOST = 'To play in VR, open this game\'s own web address in your headset\'s browser and press Enter VR.';
 let canVR = false;
@@ -1373,15 +1379,15 @@ $('vr').onclick = async () => {
 };
 navigator.xr?.addEventListener?.('devicechange', checkXR);
 
-addEventListener('keydown', e => { if (state !== 'play') return; if (inVR) { if (/^(Key[WASDQE]|Arrow|Space)/.test(e.code)) { e.preventDefault(); keys.add(e.code); if (e.code === 'Space' && !e.repeat) wantJump = true; } return; } if (/^(Key|Arrow|Space)/.test(e.code)) setTouch(false); if (e.code === 'Escape') return toMenu(); if (e.code === 'KeyV' && !e.repeat) { view3 = !view3; firstPerson(); } if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) wantJump = true; } if (/^Arrow/.test(e.code)) e.preventDefault(); keys.add(e.code); });
-addEventListener('keyup', e => keys.delete(e.code)); addEventListener('blur', () => keys.clear());
+addEventListener('keydown', e => { if (state !== 'play') return; const code = keyCode(e); if (inVR) { if (/^(Key[WASDQE]|Arrow|Space)/.test(code)) { e.preventDefault(); keys.add(code); if (code === 'Space' && !e.repeat) wantJump = true; } return; } if (/^(Key|Arrow|Space)/.test(code)) setTouch(false); if (code === 'Escape') return toMenu(); if (code === 'KeyV' && !e.repeat) { view3 = !view3; firstPerson(); } if (code === 'Space') { e.preventDefault(); if (!e.repeat) wantJump = true; } if (/^Arrow/.test(code)) e.preventDefault(); keys.add(code); });
+addEventListener('keyup', e => keys.delete(keyCode(e))); addEventListener('blur', () => keys.clear());
 let locked = false; document.addEventListener('pointerlockchange', () => { const was = locked; locked = !!document.pointerLockElement; if (was && !locked && state === 'play' && !inVR) toMenu(); hint(); });
 const turnLook = (x, y, k) => { look -= x * k; tiltLook = clamp(tiltLook - y * k, -1.35, 1.35); };
 const LOOK = { slow: .0015, normal: .0026, fast: .0042 };
 /* Laptops: the mouse looks around even when the browser won't capture it (the Claude view can't).
    Then plain finger moves on the touchpad turn you, and resting the pointer near a side edge keeps turning. */
 const cursor = { x: -1, in: false };
-const free = () => state === 'play' && !inVR && !locked && lastType === 'mouse';
+const free = () => state === 'play' && !inVR && !locked && lastType === 'mouse' && !coarse;
 function edgeTurn() { if (!free() || !cursor.in || drag) return 0; const f = cursor.x / innerWidth; return f < .08 ? (.08 - f) / .08 : f > .92 ? -(f - .92) / .08 : 0; }
 document.addEventListener('mousemove', e => {
   cursor.x = e.clientX; cursor.in = true;
@@ -1396,8 +1402,8 @@ addEventListener('wheel', e => {
   const k = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? innerHeight : 1; turnLook(clamp(e.deltaX * k, -150, 150), clamp(e.deltaY * k, -150, 150), LOOK[cfg.look] * .8); hint();
 }, { passive: false });
 let drag = null;
-$('view').addEventListener('pointerdown', e => { if (drag) return; drag = { id: e.pointerId, x: e.clientX, y: e.clientY }; try { $('view').setPointerCapture(e.pointerId); } catch {} if (state === 'play' && !locked) lock(); });
-$('view').addEventListener('pointermove', e => { if (!drag || drag.id !== e.pointerId || locked || (e.pointerType === 'mouse' && state === 'play')) return; const x = e.clientX - drag.x, y = e.clientY - drag.y; drag.x = e.clientX; drag.y = e.clientY; if (state === 'menu') menuYaw += x * .01; else turnLook(x, y, e.pointerType === 'touch' ? .006 : .004); });
+$('view').addEventListener('pointerdown', e => { try { $('view').focus({ preventScroll: true }); } catch {} if (drag) return; drag = { id: e.pointerId, x: e.clientX, y: e.clientY }; try { $('view').setPointerCapture(e.pointerId); } catch {} if (state === 'play' && !locked) lock(); });
+$('view').addEventListener('pointermove', e => { if (!drag || drag.id !== e.pointerId || locked || (e.pointerType === 'mouse' && state === 'play' && !coarse)) return; const x = e.clientX - drag.x, y = e.clientY - drag.y; drag.x = e.clientX; drag.y = e.clientY; if (state === 'menu') menuYaw += x * .01; else turnLook(x, y, e.pointerType === 'touch' ? .006 : .004); });
 for (const t of ['pointerup', 'pointercancel']) $('view').addEventListener(t, e => { if (drag?.id === e.pointerId) drag = null; });
 { const s = $('stick'), k = s.firstElementChild; const mv = e => { const r = s.getBoundingClientRect(); let x = (e.clientX - r.left - 64) / 50, y = (e.clientY - r.top - 64) / 50; const l = Math.hypot(x, y); if (l > 1) { x /= l; y /= l; } stick.x = x; stick.y = y; k.style.transform = `translate(${x * 40}px,${y * 40}px)`; };
   s.addEventListener('pointerdown', e => { s.setPointerCapture(e.pointerId); mv(e); }); s.addEventListener('pointermove', e => { if (s.hasPointerCapture(e.pointerId)) mv(e); }); for (const t of ['pointerup', 'pointercancel']) s.addEventListener(t, () => { stick.x = stick.y = 0; k.style.transform = ''; }); }
