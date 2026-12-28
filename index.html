@@ -26,6 +26,7 @@ button,input,select{font:inherit;color:inherit}
 #menu{position:fixed;inset:0 auto 0 0;width:min(430px,100%);background:var(--leaf);padding:26px 26px 40px;overflow-y:auto;overscroll-behavior:contain}
 h1{font:400 50px/1 "Lilita One",Nunito,sans-serif;margin:0 0 8px;color:var(--sun)}
 #menu>p{margin:0 0 18px;color:var(--ink)}
+#menu>p.note{margin:0 0 10px}
 .go{display:grid;gap:10px}
 .btn{min-height:48px;border:0;border-radius:14px;padding:10px 18px;font-weight:800;cursor:pointer;background:var(--leaf2);color:var(--ink)}
 .btn:hover{background:var(--line)}
@@ -76,6 +77,22 @@ h1{font:400 50px/1 "Lilita One",Nunito,sans-serif;margin:0 0 8px;color:var(--sun
     <div class="pick"><button class="btn" id="spin">Turn 90°</button><button class="btn" id="tip">Tip 90°</button></div>
   </div>
   <div id="furwrap"><div class="furs" id="furs" role="group" aria-label="Fur colour"></div></div>
+
+  <style>
+  #move{margin-top:12px;background:var(--leaf2);border-radius:16px;padding:14px 16px}
+  #move b{display:block;font:400 46px/1.1 "Lilita One",Nunito,sans-serif;letter-spacing:.08em;color:var(--sun)}
+  #move p{margin:4px 0 0;font-size:15px}
+  #move form{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;margin-top:8px}
+  #code{min-height:48px;border-radius:12px;border:2px solid var(--line);background:var(--leaf);padding:0 14px;font-size:24px;font-weight:800;letter-spacing:.12em}
+  </style>
+  <h2>Use it on another device</h2>
+  <p class="note">Your model is saved on this device. To play as it on another one, like your headset, open the game on both at the same time.</p>
+  <div class="pick"><button class="btn" id="send">Send from here</button><button class="btn" id="get">Get it here</button></div>
+  <div id="move" hidden>
+    <div id="sendBox" hidden><p>On the other device, tap <strong>Get it here</strong> and type</p><b id="myCode">·····</b></div>
+    <form id="getBox" hidden><input id="code" inputmode="numeric" autocomplete="off" maxlength="5" placeholder="5-digit code" aria-label="Code from the other device"><button class="btn main">Get it</button></form>
+    <p id="moveNote" role="status"></p>
+  </div>
 
   <style>
   .seg{display:grid;grid-template-columns:104px minmax(0,1fr);gap:10px;align-items:center;margin-bottom:8px;font-weight:700}
@@ -1426,6 +1443,60 @@ const readAll = async l => Promise.all([...l].map(async f => ({ name: f.name, da
 $('file').onchange = async e => { const l = [...e.target.files]; if (l.length) await useFiles(await readAll(l), true); e.target.value = ''; };
 addEventListener('dragover', e => { e.preventDefault(); $('drop').classList.add('over'); }); addEventListener('dragleave', () => $('drop').classList.remove('over'));
 addEventListener('drop', async e => { e.preventDefault(); $('drop').classList.remove('over'); if (e.dataTransfer?.files.length && state === 'menu') await useFiles(await readAll(e.dataTransfer.files), true); });
+
+/* ------------------------------------------------------------------ send a model straight to another device: a 5-digit code finds the other device, then the file goes across directly */
+const PEER_JS = 'https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js', PEER_ID = c => 'canopy-tag-avatar-' + c;
+let peerLib = null, peer = null, peerTimer = 0;
+const loadPeer = () => peerLib ||= new Promise((ok, no) => { const s = document.createElement('script'); s.src = PEER_JS; s.onload = () => window.Peer ? ok(window.Peer) : no(new Error('no lib')); s.onerror = () => { peerLib = null; no(new Error('no lib')); }; document.head.append(s); });
+const stopPeer = () => { clearTimeout(peerTimer); try { peer?.destroy(); } catch {} peer = null; };
+const moveSay = t => { $('moveNote').textContent = t; };
+const CANT = 'Couldn\'t connect. This works on the game\'s own website (not inside Claude) with both devices online.';
+function moveShow(which) { $('move').hidden = false; $('sendBox').hidden = which !== 'send'; $('getBox').hidden = which !== 'get'; moveSay(''); }
+$('send').onclick = async () => {
+  stopPeer(); moveShow('send'); $('myCode').textContent = '·····';
+  const files = await idb('readonly', st => st.get('avatar')).catch(() => null);
+  if (!files?.length) { $('sendBox').hidden = true; return moveSay('Upload your model on this device first, then send it.'); }
+  moveSay('Getting a code…');
+  let Peer; try { Peer = await loadPeer(); } catch { return moveSay(CANT); }
+  let code = '';
+  for (let tries = 0; tries < 4 && !code; tries++) {
+    const c = String(10000 + Math.floor(Math.random() * 90000)), p = new Peer(PEER_ID(c), window.PEER_OPTS);
+    const r = await new Promise(res => { p.on('open', () => res('ok')); p.on('error', e => res(e?.type === 'unavailable-id' ? 'taken' : 'fail')); setTimeout(() => res('fail'), 15000); });
+    if (r === 'ok') { peer = p; code = c; } else { try { p.destroy(); } catch {} if (r === 'fail') return moveSay(CANT); }
+  }
+  if (!code) return moveSay(CANT);
+  $('myCode').textContent = code; moveSay('Keep this open until the other device has it. The code works for 10 minutes.');
+  peerTimer = setTimeout(() => { stopPeer(); $('myCode').textContent = '·····'; moveSay('The code ran out. Tap Send from here for a new one.'); }, 600000);
+  const pack = { kind: 'canopy-avatar', look: { size: cfg.size, off: cfg.off, yaw: cfg.yaw, tilt: cfg.tilt, fur: cfg.fur }, files: files.map(f => ({ name: f.name, data: f.data.slice().buffer })) };
+  peer.on('connection', conn => {
+    conn.on('open', () => { moveSay('Sending your model…'); conn.send(pack); });
+    conn.on('data', d => { if (d === 'got') moveSay('Sent! The other device has your model now, and it\'s saved there.'); });
+  });
+};
+$('get').onclick = () => { stopPeer(); moveShow('get'); $('code').value = ''; $('code').focus(); };
+$('getBox').onsubmit = async e => {
+  e.preventDefault(); const code = $('code').value.replace(/\D/g, '');
+  if (code.length !== 5) return moveSay('Type the 5-digit code showing on the other device.');
+  stopPeer(); moveSay('Connecting…');
+  let Peer; try { Peer = await loadPeer(); } catch { return moveSay(CANT); }
+  peer = new Peer(undefined, window.PEER_OPTS); let got = false;
+  peerTimer = setTimeout(() => { if (!got) { stopPeer(); moveSay('Nothing came. Check the code, and keep the game open on the other device with its code showing.'); } }, 30000);
+  peer.on('error', er => { if (got) return; stopPeer(); moveSay(er?.type === 'peer-unavailable' ? 'No device is sending with that code. Check the code on the other device.' : CANT); });
+  peer.on('open', () => {
+    const conn = peer.connect(PEER_ID(code), { reliable: true });
+    conn.on('open', () => moveSay('Connected. Your model is on its way…'));
+    conn.on('data', async d => {
+      if (got || d?.kind !== 'canopy-avatar' || !Array.isArray(d.files)) return;
+      const files = d.files.slice(0, 64).map(f => ({ name: String(f.name).slice(0, 200), data: new Uint8Array(f.data) }));
+      if (!files.length || files.reduce((t, f) => t + f.data.length, 0) > 150e6) return moveSay('That didn\'t look like a model.');
+      got = true; clearTimeout(peerTimer); moveSay('Got it! Opening your model…');
+      await useFiles(files, true);
+      const L = d.look || {}; for (const k of ['size', 'off', 'yaw', 'tilt']) if (Number.isFinite(L[k])) cfg[k] = L[k]; if (FURS.includes(L.fur)) cfg.fur = L.fur;
+      if (me.custom) { changed(); moveSay('Got it! Your model is saved on this device now.'); } else moveSay('It came across, but it didn\'t open. See the message above.');
+      try { conn.send('got'); } catch {} setTimeout(stopPeer, 3000);
+    });
+  });
+};
 
 wear(); resize(); sync(); checkXR();
 renderer.setAnimationLoop(tick);
