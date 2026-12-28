@@ -43,6 +43,7 @@ h1{font:400 50px/1 "Lilita One",Nunito,sans-serif;margin:0 0 8px;color:var(--sun
     <button class="btn main" id="flat">Play on this screen</button>
   </div>
   <p class="note" id="vrnote" role="status">Checking for a headset…</p>
+  <p class="note">Version 14</p>
 
   <style>
   h2{font:400 24px/1.1 "Lilita One",Nunito,sans-serif;margin:28px 0 12px}
@@ -135,6 +136,8 @@ h1{font:400 50px/1 "Lilita One",Nunito,sans-serif;margin:0 0 8px;color:var(--sun
 #back{position:absolute;left:14px;top:16px;pointer-events:auto}
 #hint{position:absolute;left:50%;bottom:18px;transform:translateX(-50%);max-width:calc(100% - 28px);background:#0c3f3dd9;border-radius:12px;padding:8px 16px;font-size:15px;font-weight:700;text-align:center;transition:opacity .4s}
 #hint.off{opacity:0}
+#keysee{position:absolute;right:14px;top:16px;background:#0c3f3dd9;border-radius:12px;padding:6px 12px;font-size:14px;font-weight:800}
+#keysee.on{background:var(--sun);color:#2a1c05}
 .pad{position:absolute;bottom:26px;pointer-events:auto;touch-action:none;user-select:none;-webkit-user-select:none}
 #stick{left:22px;width:128px;height:128px;border-radius:50%;background:#0c3f3d99}
 #stick i{position:absolute;left:36px;top:36px;width:56px;height:56px;border-radius:50%;background:var(--ink)}
@@ -148,6 +151,7 @@ h1{font:400 50px/1 "Lilita One",Nunito,sans-serif;margin:0 0 8px;color:var(--sun
   <div id="stat"><span id="s1"></span><small id="s2"></small></div>
   <div id="toast" role="status"></div>
   <div id="hint" class="off"></div>
+  <div id="keysee">Keys: none yet</div>
   <div id="touch" hidden><div class="pad" id="stick"><i></i></div><button class="btn pad" id="grab">Grab</button><button class="btn pad" id="jump">Jump</button></div>
 </div>
 
@@ -1379,8 +1383,10 @@ $('vr').onclick = async () => {
 };
 navigator.xr?.addEventListener?.('devicechange', checkXR);
 
-addEventListener('keydown', e => { if (state !== 'play') return; const code = keyCode(e); if (inVR) { if (/^(Key[WASDQE]|Arrow|Space)/.test(code)) { e.preventDefault(); keys.add(code); if (code === 'Space' && !e.repeat) wantJump = true; } return; } if (/^(Key|Arrow|Space)/.test(code)) setTouch(false); if (code === 'Escape') return toMenu(); if (code === 'KeyV' && !e.repeat) { view3 = !view3; firstPerson(); } if (code === 'Space') { e.preventDefault(); if (!e.repeat) wantJump = true; } if (/^Arrow/.test(code)) e.preventDefault(); keys.add(code); });
-addEventListener('keyup', e => keys.delete(keyCode(e))); addEventListener('blur', () => keys.clear());
+addEventListener('keydown', e => { if (state !== 'play') return; const code = keyCode(e); setTimeout(showKeys); if (inVR) { if (/^(Key[WASDQE]|Arrow|Space)/.test(code)) { e.preventDefault(); keys.add(code); if (code === 'Space' && !e.repeat) wantJump = true; } return; } if (/^(Key|Arrow|Space)/.test(code)) setTouch(false); if (code === 'Escape') return toMenu(); if (code === 'KeyV' && !e.repeat) { view3 = !view3; firstPerson(); } if (code === 'Space') { e.preventDefault(); if (!e.repeat) wantJump = true; } if (/^Arrow/.test(code)) e.preventDefault(); keys.add(code); });
+addEventListener('keyup', e => { keys.delete(keyCode(e)); showKeys(); });
+/* shows which keys reach the game: if pressing W shows nothing here, the browser is keeping the keys */
+function showKeys() { const k = [...keys].map(c => c.replace(/^Key/, '').replace(/^Arrow/, '').replace('ShiftLeft', 'Shift').replace('ShiftRight', 'Shift')); const el = $('keysee'); if (!el) return; if (k.length) el.textContent = 'Keys: ' + k.join(' '); el.classList.toggle('on', k.length > 0); } addEventListener('blur', () => keys.clear());
 let locked = false; document.addEventListener('pointerlockchange', () => { const was = locked; locked = !!document.pointerLockElement; if (was && !locked && state === 'play' && !inVR) toMenu(); hint(); });
 const turnLook = (x, y, k) => { look -= x * k; tiltLook = clamp(tiltLook - y * k, -1.35, 1.35); };
 const LOOK = { slow: .0015, normal: .0026, fast: .0042 };
